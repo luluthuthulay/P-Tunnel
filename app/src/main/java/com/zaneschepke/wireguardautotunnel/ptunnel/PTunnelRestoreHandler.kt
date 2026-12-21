@@ -132,7 +132,54 @@ class PTunnelRestoreHandler(
      * branch, after the service starts); the instant single-attempt
      * [tryRestore] stays the path everywhere else.
      */
-    suspend fun tryBootAuto(): Boolean {
+    suspend fun tryBootAuto(): Boolean = walkEffectiveList(
+        waitForUsableMs = BOOT_NETWORK_WAIT_MS,
+        excludeEndpointId = null,
+        startAtFeedHead = false,
+        requireDesired = false,
+        singleStartFallback = true,
+        reason = "boot auto",
+    )
+
+    /**
+     * Recovery walk (v5.8.11 Pro-logic merge): the same probe-first
+     * walk as boot auto, driven by [PTunnelRecoveryCoordinator] when
+     * a desired-ON tunnel died/stalled, the network switched, the
+     * feed changed, or the network returned after exhaustion.
+     * Differences from boot auto, all deliberate:
+     * - no usable-network wait: the coordinator already gated on a
+     *   live usable network, and a walk into a dead network must
+     *   abort without exhausting instead of burning candidates;
+     * - [excludeEndpointId] (the proven-dead endpoint) is removed
+     *   precisely when alternatives exist;
+     * - [startAtFeedHead] starts at the new publish's #1 (feed
+     *   recheck) instead of the last-connected endpoint;
+     * - desired-ON is rechecked before every round/attempt, so a
+     *   manual OFF during recovery aborts the walk (manual wins).
+     * Returns false when gated out before any attempt (no conf, no
+     * permission, walk busy, offline, desired cleared).
+     */
+    suspend fun tryRecoveryWalk(
+        excludeEndpointId: String? = null,
+        startAtFeedHead: Boolean = false,
+        reason: String,
+    ): Boolean = walkEffectiveList(
+        waitForUsableMs = 0L,
+        excludeEndpointId = excludeEndpointId,
+        startAtFeedHead = startAtFeedHead,
+        requireDesired = true,
+        singleStartFallback = false,
+        reason = reason,
+    )
+
+    private suspend fun walkEffectiveList(
+        waitForUsableMs: Long,
+        excludeEndpointId: String?,
+        startAtFeedHead: Boolean,
+        requireDesired: Boolean,
+        singleStartFallback: Boolean,
+        reason: String,
+    ): Boolean {
         // WG pre-configured-tunnel rule (user 2026-11-01): a fresh
         // install that never connected can still auto-connect, like
         // WG's stored tunnel that was configured but never manually
@@ -145,17 +192,44 @@ class PTunnelRestoreHandler(
         // cached feed the bundled trio is the effective list, so a
         // first open whose conf arrived but whose feed failed can
         // still auto-connect.
+        // Recovery walks come in two flavours: desired-ON (manual
+        // tunnel; desired must stay on) and auto-only stall repair
+        // (desired off, auto owns the tunnel; a manual OFF override
+        // must stop the walk). Snapshot which one this is at start.
+        val desiredAtStart = PTunnelWalkGuard.desiredOn
+        if (requireDesired && !desiredAtStart &&
+            PTunnelWalkGuard.manualOverride
+        ) {
+            return false
+        }
         val storedId = ptunnelStore.getConnectedEndpoint()
         val baseConf = ptunnelStore.getBaseConf() ?: return false
         if (!serviceManager.hasVpnPermission()) return false
         if (!PTunnelWalkGuard.tryAcquire()) return false
         try {
             val usable =
-                withTimeoutOrNull(BOOT_NETWORK_WAIT_MS) {
-                    stableNetworkEngine.stableState.mapNotNull { it?.state }
-                        .first { it.hasUsableNetwork() }
+                if (waitForUsableMs > 0L) {
+                    withTimeoutOrNull(waitForUsableMs) {
+                        stableNetworkEngine.stableState.mapNotNull { it?.state }
+                            .first { it.hasUsableNetwork() }
+                    }
+                } else if (
+                    PTunnelUnderlyingNetwork.hasUsableUnderlyingNetwork(
+                        ptunnelStore.appContext,
+                    )
+                ) {
+                    Unit
+                } else {
+                    null
                 }
             if (usable == null) {
+                if (!singleStartFallback) {
+                    // Recovery gated on a live network by the
+                    // coordinator; if it vanished in between, abort
+                    // without exhausting so network return retries.
+                    Timber.i("P-Tunnel recovery ($reason): no usable network, not walking")
+                    return false
+                }
                 // No usable network yet: only a stored endpoint can
                 // single-start (the tunnel handshakes when the network
                 // arrives). A fresh install with no stored id has
@@ -177,14 +251,24 @@ class PTunnelRestoreHandler(
                     runCatching { PTunnelFeedService.parse(raw).endpoints }.getOrNull()
                 }.orEmpty()
             val storedEndpoint = storedId?.let { parseStoredEndpoint(it) }
-            val candidates = PTunnelConnect.effectiveList(
+            val effective = PTunnelConnect.effectiveList(
                 when {
                     storedEndpoint == null -> cached
                     cached.any { it.id == storedEndpoint.id } -> cached
                     else -> listOf(storedEndpoint) + cached
                 },
             )
+            val candidates = PTunnelRecoveryPolicy.recoveryCandidates(
+                effective,
+                excludeEndpointId,
+            )
             if (candidates.isEmpty()) return false
+            val startId = when {
+                startAtFeedHead -> candidates.first().id
+                excludeEndpointId != null && excludeEndpointId == storedId ->
+                    candidates.first().id
+                else -> storedId
+            }
             // v5.8.9 probe-first (Phoenix R1/R2/R4), shared helper with
             // the ViewModel walk: probe rounds pick the responders, one
             // tunnel attempt per responder (last-connected first when it
@@ -196,12 +280,27 @@ class PTunnelRestoreHandler(
             val context = ptunnelStore.appContext
             val result = PTunnelProbeWalk.run(
                 candidates = candidates,
-                startId = storedId,
+                startId = startId,
                 prober = prober,
                 shouldContinue = {
-                    PTunnelUnderlyingNetwork.hasUsableUnderlyingNetwork(context)
+                    PTunnelUnderlyingNetwork.hasUsableUnderlyingNetwork(context) &&
+                        (!requireDesired ||
+                            if (desiredAtStart) {
+                                PTunnelWalkGuard.desiredOn
+                            } else {
+                                !PTunnelWalkGuard.manualOverride
+                            })
                 },
                 attempt = { walkAttempt ->
+                    if (requireDesired &&
+                        !(if (desiredAtStart) {
+                            PTunnelWalkGuard.desiredOn
+                        } else {
+                            !PTunnelWalkGuard.manualOverride
+                        })
+                    ) {
+                        return@run PTunnelProbeWalk.AttemptOutcome.ABORT
+                    }
                     val candidate = walkAttempt.endpoint
                     val config =
                         try {
@@ -237,16 +336,22 @@ class PTunnelRestoreHandler(
                 },
             )
             return when (result) {
-                is PTunnelProbeWalk.Result.Connected -> true
+                is PTunnelProbeWalk.Result.Connected -> {
+                    PTunnelWalkGuard.exhausted = false
+                    Timber.i(
+                        "P-Tunnel walk ($reason): connected ${result.endpoint.id}",
+                    )
+                    true
+                }
                 PTunnelProbeWalk.Result.Exhausted -> {
                     PTunnelWalkGuard.exhausted = true
-                    Timber.d("P-Tunnel boot auto: no endpoint connected")
+                    Timber.i("P-Tunnel walk ($reason): no endpoint connected, exhausted")
                     true
                 }
                 PTunnelProbeWalk.Result.Aborted -> {
-                    // Network lost mid-walk: stop without exhausting —
-                    // the next network-return trigger re-runs the walk.
-                    Timber.d("P-Tunnel boot auto: network lost mid-walk, stopping without exhausting")
+                    // Network lost / manual OFF mid-walk: stop without
+                    // exhausting — the next trigger re-runs the walk.
+                    Timber.i("P-Tunnel walk ($reason): aborted without exhausting")
                     true
                 }
             }

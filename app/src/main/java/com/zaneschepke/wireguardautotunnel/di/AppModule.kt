@@ -12,6 +12,7 @@ import com.zaneschepke.wireguardautotunnel.domain.repository.GlobalEffectReposit
 import com.zaneschepke.wireguardautotunnel.domain.repository.SelectedTunnelsRepository
 import com.zaneschepke.wireguardautotunnel.notification.AndroidNotificationService
 import com.zaneschepke.wireguardautotunnel.notification.NotificationService
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelRecoveryCoordinator
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelRestoreHandler
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelStore
 import com.zaneschepke.wireguardautotunnel.service.ServiceManager
@@ -84,6 +85,11 @@ val appModule = module {
     // singles across modules, and there is no cycle (the handler does
     // not depend on StartupCoordinator).
     single { PTunnelRestoreHandler(get(), get(), get(), get()) }
+
+    // P-Tunnel v5.8.11: application-scope Pro-logic recovery owner,
+    // bound in WireGuardAutoTunnel.onCreate. No cycle: it depends on
+    // the store/coordinator/handler/settings, none depend on it.
+    single { PTunnelRecoveryCoordinator(get(), get(), get(), get(), get()) }
 
     single { FileUtils(androidContext(), get(named(Dispatcher.IO))) }
     single<ShortcutManager> { DynamicShortcutManager(androidContext(), get(named(Dispatcher.IO))) }

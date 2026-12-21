@@ -945,6 +945,10 @@ class SharedAppViewModel(
         if (checked) {
             // Manual ON clears the auto blocks: a fresh manual connect
             // always runs, even after an exhausted walk or a manual OFF.
+            // v5.8.11: manual ON also records desired-ON (persisted),
+            // cleared only by manual OFF / takeover / revoke.
+            PTunnelWalkGuard.setDesiredOn(true)
+            viewModelScope.launch { ptunnelStore.saveDesiredOn(true) }
             PTunnelWalkGuard.manualOverride = false
             PTunnelWalkGuard.exhausted = false
             ptunnelAutoStarted = false
@@ -1007,7 +1011,14 @@ class SharedAppViewModel(
         pendingPTunnelCandidate = null
         pendingPTunnelCandidates = null
         ptunnelAutoStarted = false
-        if (manual) PTunnelWalkGuard.manualOverride = true
+        if (manual) {
+            // Manual OFF always wins, including during recovery: the
+            // synchronous desired clear aborts any recovery walk via
+            // its shouldContinue/attempt gates before the next start.
+            PTunnelWalkGuard.manualOverride = true
+            PTunnelWalkGuard.setDesiredOn(false)
+            viewModelScope.launch { ptunnelStore.saveDesiredOn(false) }
+        }
         viewModelScope.launch {
             tunnelCoordinator.stopTunnel(PTunnelConnect.PTUNNEL_TUNNEL_ID)
             if (manual) {

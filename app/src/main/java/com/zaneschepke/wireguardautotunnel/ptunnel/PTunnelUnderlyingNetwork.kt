@@ -44,6 +44,43 @@ object PTunnelUnderlyingNetwork {
     }
 
     /**
+     * Live underlying network type from non-VPN INTERNET+VALIDATED
+     * networks only: "Wifi" / "Cellular" / "Ethernet" / "Disconnected"
+     * (same names the auto observers use). Read at decision time so a
+     * cached snapshot type can never fake a switch or hide one.
+     */
+    fun currentNetworkType(context: Context): String {
+        val cm =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+                ?: return PTunnelRecoveryPolicy.TYPE_DISCONNECTED
+        var cellular = false
+        var ethernet = false
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ) {
+                continue
+            }
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                    return "Wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                    cellular = true
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    ethernet = true
+            }
+        }
+        return when {
+            ethernet -> "Ethernet"
+            cellular -> "Cellular"
+            else -> PTunnelRecoveryPolicy.TYPE_DISCONNECTED
+        }
+    }
+
+    /**
      * Phoenix-style lost watcher: listens ONLY to non-VPN networks
      * (INTERNET + NOT_VPN request), so onLost fires when the real
      * underlying network goes away even while the VPN is up and the

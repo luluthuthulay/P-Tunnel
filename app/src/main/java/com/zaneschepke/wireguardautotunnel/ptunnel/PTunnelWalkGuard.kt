@@ -40,6 +40,31 @@ object PTunnelWalkGuard {
     /** Network type of the last auto evaluation, for override clearing. */
     @Volatile var lastAutoNetworkType: String? = null
 
+    /**
+     * Desired-ON mirror (v5.8.11): synchronous copy of the persisted
+     * PTunnelStore desired record so a manual OFF wins immediately,
+     * before the DataStore write lands, on every layer (ViewModel,
+     * recovery coordinator, walk shouldContinue). Set by manual ON,
+     * cleared only by manual OFF / takeover / VPN revoke.
+     * [desiredTouched] stops the coordinator's initial persisted load
+     * from overwriting a tap that landed first in this process.
+     */
+    @Volatile var desiredOn: Boolean = false
+        private set
+
+    @Volatile var desiredTouched: Boolean = false
+        private set
+
+    fun setDesiredOn(value: Boolean) {
+        desiredTouched = true
+        desiredOn = value
+    }
+
+    /** Initial persisted load only; never overrides a tap this process. */
+    fun loadDesiredOn(persisted: Boolean) {
+        if (!desiredTouched) desiredOn = persisted
+    }
+
     val isBusy: Boolean get() = busy.get()
 
     fun tryAcquire(): Boolean = busy.compareAndSet(false, true)

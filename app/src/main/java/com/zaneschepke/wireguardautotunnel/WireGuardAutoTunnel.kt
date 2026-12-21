@@ -26,6 +26,7 @@ import com.zaneschepke.wireguardautotunnel.di.networkModule
 import com.zaneschepke.wireguardautotunnel.di.tunnelBackendProviderModule
 import com.zaneschepke.wireguardautotunnel.di.workerModule
 import com.zaneschepke.wireguardautotunnel.notification.NotificationService
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelRecoveryCoordinator
 import com.zaneschepke.wireguardautotunnel.util.ReleaseTree
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,9 @@ class WireGuardAutoTunnel : Application(), KoinComponent {
             }
 
             override fun onVpnRevoked() {
+                // Desired-ON must not steal the VPN back after an
+                // external takeover/revoke.
+                get<PTunnelRecoveryCoordinator>().onVpnRevoked(applicationScope)
                 startupCoordinator.markVpnRevoked()
                 applicationScope.launch { startupCoordinator.handleVpnRevoked() }
             }
@@ -116,6 +120,7 @@ class WireGuardAutoTunnel : Application(), KoinComponent {
         dispatcher.bind(applicationScope, provider.events, tunnelCoordinator.errors)
         get<TunnelOriginHolder>().bind(applicationScope, tunnelCoordinator.actions)
         get<AppProvider>().bind(applicationScope)
+        get<PTunnelRecoveryCoordinator>().bind(applicationScope)
 
         applicationScope.launch(ioDispatcher) {
             boostrapCoordinator.bootstrap(this@WireGuardAutoTunnel)

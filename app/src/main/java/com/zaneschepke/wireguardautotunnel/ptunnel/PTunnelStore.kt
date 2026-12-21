@@ -1,6 +1,7 @@
 package com.zaneschepke.wireguardautotunnel.ptunnel
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.zaneschepke.wireguardautotunnel.data.DataStoreManager
 
@@ -47,9 +48,23 @@ class PTunnelStore(
         dataStoreManager.removeFromDataStore(KEY_CONNECTED_ENDPOINT)
     }
 
+    /**
+     * Desired-ON record (v5.8.11 Pro-logic merge): the user's manual
+     * connect intent, persisted so recovery survives process death.
+     * Set on manual ON, cleared only by manual OFF / takeover / VPN
+     * revoke. Auto on/off settings never read or write this.
+     */
+    suspend fun getDesiredOn(): Boolean =
+        dataStoreManager.getFromStore(KEY_DESIRED_ON) ?: false
+
+    suspend fun saveDesiredOn(desiredOn: Boolean) {
+        dataStoreManager.saveToDataStore(KEY_DESIRED_ON, desiredOn)
+    }
+
     companion object {
         private val KEY_BASE_CONF = stringPreferencesKey("PTUNNEL_BASE_CONF")
         private val KEY_ENDPOINTS_JSON = stringPreferencesKey("PTUNNEL_ENDPOINTS_JSON")
         private val KEY_CONNECTED_ENDPOINT = stringPreferencesKey("PTUNNEL_CONNECTED_ENDPOINT")
+        private val KEY_DESIRED_ON = booleanPreferencesKey("PTUNNEL_DESIRED_ON")
     }
 }
