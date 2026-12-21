@@ -250,7 +250,22 @@ class PTunnelRecoveryCoordinator(
         // Detector/switch run for a manual desired tunnel, and for an
         // auto tunnel while auto is on (auto still owns start/stop;
         // this only repairs a stalled/switched live tunnel).
-        val wantUp = desiredOn || (autoEnabled && backendHasPTunnel)
+        // Adopt desired from a live tunnel when auto is off: a
+        // tunnel connected before the update (or restored) has no
+        // desired record, yet the user clearly wanted it up — Pro
+        // treats a live desired tunnel the same. Auto ON is excluded
+        // so adoption never fights auto stop decisions; manual OFF
+        // override blocks adoption.
+        var effectiveDesired = desiredOn
+        if (!desiredOn && !autoEnabled && backendHasPTunnel &&
+            !PTunnelWalkGuard.manualOverride
+        ) {
+            PTunnelWalkGuard.setDesiredOn(true)
+            effectiveDesired = true
+            Timber.i("P-Tunnel recovery: desired adopted from live tunnel")
+            scope.launch { ptunnelStore.saveDesiredOn(true) }
+        }
+        val wantUp = effectiveDesired || (autoEnabled && backendHasPTunnel)
 
         // Pro guard-timeout escape: guard expired and still no
         // handshake after the restart baseline means the restarted

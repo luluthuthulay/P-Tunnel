@@ -51,7 +51,7 @@ object PTunnelRecoveryPolicy {
      * The stall sample cannot see it: handshake age is null, so it
      * resets forever without this separate window.
      */
-    const val NO_HANDSHAKE_WINDOW_MS = 20_000L
+    const val NO_HANDSHAKE_WINDOW_MS = 12_000L
 
     enum class BackendGoneAction {
         /** Nothing to do (not desired, offline, exhausted, busy, takeover). */

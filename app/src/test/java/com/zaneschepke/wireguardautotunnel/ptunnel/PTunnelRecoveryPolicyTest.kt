@@ -371,14 +371,14 @@ class PTunnelRecoveryPolicyTest {
         )
         assertFalse(first.dead)
         val early = PTunnelRecoveryPolicy.noHandshakeSample(
-            sinceMs = first.sinceMs, nowMs = 18_000L,
+            sinceMs = first.sinceMs, nowMs = 10_000L,
             backendHasPTunnel = true, wantUp = true,
             usableNetwork = true, guardActive = false,
             handshakeNever = true,
         )
         assertFalse(early.dead)
         val late = PTunnelRecoveryPolicy.noHandshakeSample(
-            sinceMs = first.sinceMs, nowMs = 20_000L,
+            sinceMs = first.sinceMs, nowMs = 12_000L,
             backendHasPTunnel = true, wantUp = true,
             usableNetwork = true, guardActive = false,
             handshakeNever = true,
