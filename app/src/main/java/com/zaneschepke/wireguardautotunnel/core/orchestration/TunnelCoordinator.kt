@@ -289,6 +289,17 @@ class TunnelCoordinator(
                 ConfigReconciler.reconcileConfig(config, globalConfig, policy)
             } else config
 
+        if (tunnelConfig.id == -1) {
+            // Split marker (counts only): proves which list the
+            // transient P-Tunnel start actually reconciled to.
+            Timber.i(
+                "P-Tunnel start split: included=" +
+                    runConfig.`interface`.allIncludedApps.size +
+                    " excluded=" +
+                    runConfig.`interface`.allExcludedApps.size,
+            )
+        }
+
         val tunnelDnsConfig = dnsSettings.toTunnelDnsConfigOrNull(runConfig)
         val outerConfig = resolveOuterConfig(tunnelConfig, globalConfig, policy)
 

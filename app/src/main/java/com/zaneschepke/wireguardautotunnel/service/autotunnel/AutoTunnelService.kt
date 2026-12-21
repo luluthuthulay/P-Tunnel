@@ -26,6 +26,7 @@ import com.zaneschepke.wireguardautotunnel.notification.AndroidNotificationServi
 import com.zaneschepke.wireguardautotunnel.notification.NotificationService
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelConnect
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelRestoreHandler
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelStopOnNoInternetConfirm
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelUnderlyingNetwork
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelWalkGuard
 import com.zaneschepke.wireguardautotunnel.service.ServiceManager
@@ -221,9 +222,25 @@ class AutoTunnelService : LifecycleService() {
                     tunnelCoordinator.backendStatus.value.activeTunnels
                         .containsKey(PTunnelConnect.PTUNNEL_TUNNEL_ID)
                 if (autoEnabled && stopOnNoInternet && hasPTunnel) {
-                    tunnelCoordinator.stopTunnel(
-                        PTunnelConnect.PTUNNEL_TUNNEL_ID,
-                        TunnelActionSource.AUTO_TUNNEL,
+                    // 5s confirm (user 2026-12-21).
+                    PTunnelStopOnNoInternetConfirm.schedule(
+                        lifecycleScope,
+                        this@AutoTunnelService,
+                        gatesStillHold = {
+                            val now = autoTunnelRepository.flow.first()
+                            now.isAutoTunnelEnabled &&
+                                now.isStopOnNoInternetEnabled &&
+                                tunnelCoordinator.backendStatus.value
+                                    .activeTunnels.containsKey(
+                                        PTunnelConnect.PTUNNEL_TUNNEL_ID
+                                    )
+                        },
+                        stop = {
+                            tunnelCoordinator.stopTunnel(
+                                PTunnelConnect.PTUNNEL_TUNNEL_ID,
+                                TunnelActionSource.AUTO_TUNNEL,
+                            )
+                        },
                     )
                 }
             }
@@ -287,10 +304,26 @@ class AutoTunnelService : LifecycleService() {
                     // as the ViewModel stops (5.8.5); a manual tunnel
                     // must stay up when auto is off.
                     if (key.autoEnabled && !key.hasUsableNetwork && key.stopOnNoInternet) {
-                        tunnelCoordinator.stopTunnel(
-                            PTunnelConnect.PTUNNEL_TUNNEL_ID,
-                            TunnelActionSource.AUTO_TUNNEL,
-                        )
+                        // 5s confirm, shared job (no duplicate stop).
+                        PTunnelStopOnNoInternetConfirm.schedule(
+                                            lifecycleScope,
+                                            this@AutoTunnelService,
+                                            gatesStillHold = {
+                                                val now = autoTunnelRepository.flow.first()
+                                                now.isAutoTunnelEnabled &&
+                                                    now.isStopOnNoInternetEnabled &&
+                                                    tunnelCoordinator.backendStatus.value
+                                                        .activeTunnels.containsKey(
+                                                            PTunnelConnect.PTUNNEL_TUNNEL_ID
+                                                        )
+                                            },
+                                            stop = {
+                                                tunnelCoordinator.stopTunnel(
+                                                    PTunnelConnect.PTUNNEL_TUNNEL_ID,
+                                                    TunnelActionSource.AUTO_TUNNEL,
+                                                )
+                                            },
+                                        )
                     }
                     return@collect
                 }

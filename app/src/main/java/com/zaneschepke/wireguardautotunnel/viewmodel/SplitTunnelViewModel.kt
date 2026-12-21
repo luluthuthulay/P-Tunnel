@@ -13,6 +13,9 @@ import com.zaneschepke.wireguardautotunnel.domain.repository.GlobalEffectReposit
 import com.zaneschepke.wireguardautotunnel.domain.repository.InstalledPackageRepository
 import com.zaneschepke.wireguardautotunnel.domain.repository.TunnelRepository
 import com.zaneschepke.wireguardautotunnel.domain.sideeffect.GlobalSideEffect
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelConnect
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelRestoreHandler
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelWalkGuard
 import com.zaneschepke.wireguardautotunnel.ui.screens.tunnels.splittunnel.state.SplitBehavior
 import com.zaneschepke.wireguardautotunnel.ui.screens.tunnels.splittunnel.state.splitBehaviorOf
 import com.zaneschepke.wireguardautotunnel.ui.state.EditableConfig
@@ -22,6 +25,7 @@ import com.zaneschepke.wireguardautotunnel.ui.state.SplitTunnelUiState
 import com.zaneschepke.wireguardautotunnel.ui.state.splitAppListSummary
 import com.zaneschepke.wireguardautotunnel.util.StringValue
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.orbitmvi.orbit.OrbitContainerHost
 import org.orbitmvi.orbit.viewmodel.orbitContainer
@@ -32,6 +36,7 @@ class SplitTunnelViewModel(
     private val globalEffectRepository: GlobalEffectRepository,
     private val settingsRepository: GeneralSettingRepository,
     private val tunnelCoordinator: TunnelCoordinator,
+    private val ptunnelRestoreHandler: PTunnelRestoreHandler,
     val tunnelId: Int,
 ) : OrbitContainerHost<SplitTunnelUiState, SplitTunnelUiState, Nothing>, ViewModel() {
 
@@ -125,7 +130,11 @@ class SplitTunnelViewModel(
         val activeIds = status.activeTunnels.keys
         // Only when this save changes the list a running VPN will use.
         return if (tunnel.isGlobalConfig) {
-            settings.isGlobalSplitTunnelEnabled && activeIds.isNotEmpty()
+            // Includes transient P-Tunnel (id -1): its split list is
+            // the global one, so a save must restart it too.
+            settings.isGlobalSplitTunnelEnabled &&
+                (activeIds.isNotEmpty() ||
+                    PTunnelConnect.PTUNNEL_TUNNEL_ID in activeIds)
         } else {
             !settings.isGlobalSplitTunnelEnabled && tunnel.id in activeIds
         }
@@ -156,7 +165,26 @@ class SplitTunnelViewModel(
         tunnelRepository.save(updatedTunnel)
         if (restart) {
             if (updatedTunnel.isGlobalConfig) {
+                // restartActiveTunnels drops transient P-Tunnel
+                // (id -1, Room mapNotNull), so capture it first and
+                // restart it via the recovery walk (same endpoint
+                // first) or the new split list never reapplies.
+                // Never restart a user-stopped tunnel: active-only,
+                // and manual override without desired blocks it.
+                val ptunnelWasActive =
+                    PTunnelConnect.PTUNNEL_TUNNEL_ID in
+                        tunnelCoordinator.backendStatus.value.activeTunnels
+                val globalSplitEnabled =
+                    settingsRepository.flow.first().isGlobalSplitTunnelEnabled
                 tunnelCoordinator.restartActiveTunnels()
+                if (ptunnelWasActive && globalSplitEnabled &&
+                    (PTunnelWalkGuard.desiredOn ||
+                        !PTunnelWalkGuard.manualOverride)
+                ) {
+                    ptunnelRestoreHandler.tryRecoveryWalk(
+                        reason = "split restart",
+                    )
+                }
             } else {
                 tunnelCoordinator.stopTunnel(updatedTunnel.id)
                 tunnelCoordinator.startTunnel(updatedTunnel)

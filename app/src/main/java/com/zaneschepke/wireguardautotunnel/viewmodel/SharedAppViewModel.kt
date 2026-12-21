@@ -28,6 +28,7 @@ import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelDiagnostics
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelFeedService
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelProbeWalk
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelProber
+import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelStopOnNoInternetConfirm
 import com.zaneschepke.wireguardautotunnel.ptunnel.describeFeedFailure
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelStore
 import com.zaneschepke.wireguardautotunnel.ptunnel.PTunnelUiState
@@ -452,7 +453,23 @@ class SharedAppViewModel(
                         if (settings.isAutoTunnelEnabled &&
                             settings.isStopOnNoInternetEnabled && hasPTunnel
                         ) {
-                            stopPTunnel(manual = false)
+                            // 5s confirm (user 2026-12-21): return
+                            // inside the window cancels the stop.
+                            PTunnelStopOnNoInternetConfirm.schedule(
+                                                            viewModelScope,
+                                                            ptunnelContext(),
+                                                            gatesStillHold = {
+                                                                val now =
+                                                                    autoTunnelSettingsRepository.flow.first()
+                                                                now.isAutoTunnelEnabled &&
+                                                                    now.isStopOnNoInternetEnabled &&
+                                                                    tunnelCoordinator.backendStatus.value
+                                                                        .activeTunnels.containsKey(
+                                                                            PTunnelConnect.PTUNNEL_TUNNEL_ID
+                                                                        )
+                                                            },
+                                                            stop = { stopPTunnel(manual = false) },
+                                                        )
                         }
                     }
                 }
@@ -533,7 +550,23 @@ class SharedAppViewModel(
                                 !key.hasUsableNetwork &&
                                 key.stopOnNoInternet
                             ) {
-                                stopPTunnel(manual = false)
+                                // 5s confirm, same shared job as the
+                                // watcher above (no duplicate stop).
+                                PTunnelStopOnNoInternetConfirm.schedule(
+                                                                viewModelScope,
+                                                                ptunnelContext(),
+                                                                gatesStillHold = {
+                                                                    val now =
+                                                                        autoTunnelSettingsRepository.flow.first()
+                                                                    now.isAutoTunnelEnabled &&
+                                                                        now.isStopOnNoInternetEnabled &&
+                                                                        tunnelCoordinator.backendStatus.value
+                                                                            .activeTunnels.containsKey(
+                                                                                PTunnelConnect.PTUNNEL_TUNNEL_ID
+                                                                            )
+                                                                },
+                                                                stop = { stopPTunnel(manual = false) },
+                                                            )
                             }
                             return@collect
                         }

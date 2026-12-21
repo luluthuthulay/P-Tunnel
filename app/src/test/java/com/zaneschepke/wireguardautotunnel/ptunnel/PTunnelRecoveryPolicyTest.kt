@@ -494,6 +494,42 @@ class PTunnelRecoveryPolicyTest {
     }
 
     @Test
+    fun `stop on no internet 5s confirm gated`() {
+        assertTrue(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                true, true, true, false, 5_000L,
+            ),
+        )
+        // Negative controls: toggle off, auto off, return inside
+        // window (usable), manual/stopped tunnel, window not met.
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                true, false, true, false, 60_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                false, true, true, false, 60_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                true, true, true, true, 60_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                true, true, false, false, 60_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldStopOnNoInternet(
+                true, true, true, false, 4_999L,
+            ),
+        )
+    }
+
+    @Test
     fun `exhausted retry cadence gated`() {
         assertTrue(
             PTunnelRecoveryPolicy.shouldExhaustedRetry(

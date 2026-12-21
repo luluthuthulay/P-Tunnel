@@ -66,6 +66,21 @@ object PTunnelRecoveryPolicy {
      * any disconnect reconnects; bounded, never a tight loop). */
     const val EXHAUSTED_RETRY_MS = 60_000L
 
+    /** Stop-on-no-internet confirm (user 2026-12-21, Pro-like): only
+     * when the toggle AND auto are ON, and only after this long with
+     * continuously no usable internet. Return inside it cancels. */
+    const val STOP_ON_NO_INTERNET_CONFIRM_MS = 5_000L
+
+    fun shouldStopOnNoInternet(
+        autoEnabled: Boolean,
+        stopToggleEnabled: Boolean,
+        tunnelActive: Boolean,
+        usableNetwork: Boolean,
+        noUsableForMs: Long,
+    ): Boolean =
+        autoEnabled && stopToggleEnabled && tunnelActive &&
+            !usableNetwork && noUsableForMs >= STOP_ON_NO_INTERNET_CONFIRM_MS
+
     enum class BackendGoneAction {
         /** Nothing to do (not desired, offline, exhausted, busy, takeover). */
         NONE,
