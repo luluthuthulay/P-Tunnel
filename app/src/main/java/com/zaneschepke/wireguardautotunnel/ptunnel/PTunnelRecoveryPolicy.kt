@@ -44,6 +44,15 @@ object PTunnelRecoveryPolicy {
      */
     const val SWITCH_HANDSHAKE_AGE_MS = 10_000L
 
+    /**
+     * Tunnel UP with handshake never (epoch null) for this long on a
+     * usable network is dead (Phoenix Pro detector fires on epoch 0;
+     * field case 2026-12-21: uptime 18s, handshake never, rx 0).
+     * The stall sample cannot see it: handshake age is null, so it
+     * resets forever without this separate window.
+     */
+    const val NO_HANDSHAKE_WINDOW_MS = 20_000L
+
     enum class BackendGoneAction {
         /** Nothing to do (not desired, offline, exhausted, busy, takeover). */
         NONE,
@@ -120,6 +129,35 @@ object PTunnelRecoveryPolicy {
         val dead = nowMs - since >= STALL_WINDOW_MS &&
             txBytes > state.txAtStart
         return StallVerdict(state, dead = dead)
+    }
+
+    data class NoHandshakeVerdict(val sinceMs: Long?, val dead: Boolean)
+
+    /**
+     * One no-handshake sample: dead only when the tunnel is up,
+     * wanted up, on a usable network, outside the restart guard,
+     * and the handshake has never landed for [NO_HANDSHAKE_WINDOW_MS].
+     * Offline, guard, unwanted, or a landed handshake resets.
+     */
+    fun noHandshakeSample(
+        sinceMs: Long?,
+        nowMs: Long,
+        backendHasPTunnel: Boolean,
+        wantUp: Boolean,
+        usableNetwork: Boolean,
+        guardActive: Boolean,
+        handshakeNever: Boolean,
+    ): NoHandshakeVerdict {
+        if (!backendHasPTunnel || !wantUp || !usableNetwork ||
+            guardActive || !handshakeNever
+        ) {
+            return NoHandshakeVerdict(null, dead = false)
+        }
+        val since = sinceMs ?: return NoHandshakeVerdict(nowMs, dead = false)
+        return NoHandshakeVerdict(
+            since,
+            dead = nowMs - since >= NO_HANDSHAKE_WINDOW_MS,
+        )
     }
 
     /**

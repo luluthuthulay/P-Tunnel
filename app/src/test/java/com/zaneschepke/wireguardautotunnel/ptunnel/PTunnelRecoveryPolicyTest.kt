@@ -359,4 +359,49 @@ class PTunnelRecoveryPolicyTest {
             PTunnelRecoveryPolicy.recoveryCandidates(listOf(a), a.id),
         )
     }
+
+    // --- Handshake-never detector (field case 2026-12-21) ---
+
+    @Test
+    fun `handshake never on usable network dies after window`() {
+        val first = PTunnelRecoveryPolicy.noHandshakeSample(
+            sinceMs = null, nowMs = 0L, backendHasPTunnel = true,
+            wantUp = true, usableNetwork = true, guardActive = false,
+            handshakeNever = true,
+        )
+        assertFalse(first.dead)
+        val early = PTunnelRecoveryPolicy.noHandshakeSample(
+            sinceMs = first.sinceMs, nowMs = 18_000L,
+            backendHasPTunnel = true, wantUp = true,
+            usableNetwork = true, guardActive = false,
+            handshakeNever = true,
+        )
+        assertFalse(early.dead)
+        val late = PTunnelRecoveryPolicy.noHandshakeSample(
+            sinceMs = first.sinceMs, nowMs = 20_000L,
+            backendHasPTunnel = true, wantUp = true,
+            usableNetwork = true, guardActive = false,
+            handshakeNever = true,
+        )
+        assertTrue(late.dead)
+    }
+
+    @Test
+    fun `handshake never gated by offline guard unwanted landed`() {
+        // Negative controls: each gate alone must reset, never die.
+        for ((usable, guard, want, never) in listOf(
+            listOf(false, false, true, true),
+            listOf(true, true, true, true),
+            listOf(true, false, false, true),
+            listOf(true, false, true, false),
+        )) {
+            val verdict = PTunnelRecoveryPolicy.noHandshakeSample(
+                sinceMs = 0L, nowMs = 60_000L, backendHasPTunnel = true,
+                wantUp = want, usableNetwork = usable,
+                guardActive = guard, handshakeNever = never,
+            )
+            assertFalse(verdict.dead)
+            assertEquals(null, verdict.sinceMs)
+        }
+    }
 }

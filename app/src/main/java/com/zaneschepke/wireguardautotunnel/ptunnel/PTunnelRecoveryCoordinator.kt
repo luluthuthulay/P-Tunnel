@@ -72,6 +72,7 @@ class PTunnelRecoveryCoordinator(
     private var lastNetworkType: String? = null
     private var wasUsable = false
     private var lastFeedIdentity: String? = null
+    private var noHandshakeSinceMs: Long? = null
 
     fun bind(scope: CoroutineScope) {
         if (bound) return
@@ -164,6 +165,7 @@ class PTunnelRecoveryCoordinator(
 
         // Restart guard lifetime: early clear on handshake, timeout
         // escape otherwise. Both marked so field logs pin it.
+        var guardJustTimedOut = false
         if (guardUntilMs > 0L) {
             when {
                 lastHandshakeSec != null &&
@@ -177,6 +179,7 @@ class PTunnelRecoveryCoordinator(
                 ) -> {
                     Timber.i("P-Tunnel recovery: guard timeout, detection resumed")
                     guardUntilMs = 0L
+                    guardJustTimedOut = true
                     stallState = PTunnelRecoveryPolicy.StallState()
                 }
             }
@@ -248,6 +251,52 @@ class PTunnelRecoveryCoordinator(
         // auto tunnel while auto is on (auto still owns start/stop;
         // this only repairs a stalled/switched live tunnel).
         val wantUp = desiredOn || (autoEnabled && backendHasPTunnel)
+
+        // Pro guard-timeout escape: guard expired and still no
+        // handshake after the restart baseline means the restarted
+        // endpoint is dead on this path — failover excluding it,
+        // never sit in handshake-failure forever.
+        if (guardJustTimedOut && wantUp && backendHasPTunnel && usable &&
+            !walkBusy
+        ) {
+            val deadId = ptunnelStore.getConnectedEndpoint()
+            Timber.i(
+                "P-Tunnel recovery: guard timeout no handshake " +
+                    "endpoint=$deadId, failover",
+            )
+            noHandshakeSinceMs = null
+            updateNetworkMemory(networkType, usable)
+            triggerWalk(scope, excludeEndpointId = deadId,
+                startAtFeedHead = false, reason = "guard timeout")
+            return
+        }
+
+        // Handshake-never detector (field case 2026-12-21): tunnel
+        // UP, handshake never, rx 0. The stall sample resets on a
+        // null handshake age, so this window is its escape.
+        val noHandshake = PTunnelRecoveryPolicy.noHandshakeSample(
+            sinceMs = noHandshakeSinceMs,
+            nowMs = nowMs,
+            backendHasPTunnel = backendHasPTunnel,
+            wantUp = wantUp,
+            usableNetwork = usable,
+            guardActive = guardActive,
+            handshakeNever = lastHandshakeSec == null,
+        )
+        noHandshakeSinceMs = noHandshake.sinceMs
+        if (noHandshake.dead && !walkBusy) {
+            val deadId = ptunnelStore.getConnectedEndpoint()
+            Timber.i(
+                "P-Tunnel recovery: handshake never for " +
+                    "${PTunnelRecoveryPolicy.NO_HANDSHAKE_WINDOW_MS}ms " +
+                    "endpoint=$deadId, failover",
+            )
+            noHandshakeSinceMs = null
+            updateNetworkMemory(networkType, usable)
+            triggerWalk(scope, excludeEndpointId = deadId,
+                startAtFeedHead = false, reason = "handshake never")
+            return
+        }
 
         // Network switch walk (WiFi<->data), guard held until
         // handshake/timeout by triggerWalk.
