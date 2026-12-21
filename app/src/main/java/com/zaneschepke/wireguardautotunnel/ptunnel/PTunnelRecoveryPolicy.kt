@@ -53,6 +53,19 @@ object PTunnelRecoveryPolicy {
      */
     const val NO_HANDSHAKE_WINDOW_MS = 12_000L
 
+    /** Manual-mode rule (user 2026-12-21): wait this long with no
+     * internet before stopping; internet return before it reconnects. */
+    const val OFFLINE_STOP_MS = 3_600_000L
+
+    /** Offline at least this long -> return restarts immediately,
+     * regardless of handshake freshness. Shorter flaps keep the
+     * stale-only return rule. */
+    const val RETURN_RESTART_MIN_OFFLINE_MS = 5_000L
+
+    /** Exhausted retry cadence while internet exists (manual mode:
+     * any disconnect reconnects; bounded, never a tight loop). */
+    const val EXHAUSTED_RETRY_MS = 60_000L
+
     enum class BackendGoneAction {
         /** Nothing to do (not desired, offline, exhausted, busy, takeover). */
         NONE,
@@ -220,6 +233,87 @@ object PTunnelRecoveryPolicy {
         }
         return handshakeAgeMs == null ||
             handshakeAgeMs >= SWITCH_HANDSHAKE_AGE_MS
+    }
+
+    /**
+     * Identity-switch walk (SIM1<->SIM2, interface change): same
+     * gates as the type switch. First observation is a baseline,
+     * never a switch; a null new identity is offline, handled by
+     * the return path, never a switch walk.
+     */
+    fun shouldIdentitySwitchWalk(
+        prevIdentity: String?,
+        newIdentity: String?,
+        wantUp: Boolean,
+        backendHasPTunnel: Boolean,
+        usableNetwork: Boolean,
+        walkBusy: Boolean,
+        handshakeAgeMs: Long?,
+    ): Boolean {
+        if (!wantUp || !backendHasPTunnel || !usableNetwork || walkBusy) {
+            return false
+        }
+        if (prevIdentity == null || newIdentity == null ||
+            prevIdentity == newIdentity
+        ) {
+            return false
+        }
+        return handshakeAgeMs == null ||
+            handshakeAgeMs >= SWITCH_HANDSHAKE_AGE_MS
+    }
+
+    data class OfflineVerdict(val sinceMs: Long?, val stop: Boolean)
+
+    /**
+     * Manual-mode offline timer: only a desired-ON manual tunnel
+     * (auto-only excluded, auto owns its stop) accumulates offline
+     * time; usable internet or no desired resets it. Stop only
+     * after [OFFLINE_STOP_MS] continuously offline.
+     */
+    fun offlineSample(
+        sinceMs: Long?,
+        nowMs: Long,
+        desiredManual: Boolean,
+        usableNetwork: Boolean,
+    ): OfflineVerdict {
+        if (!desiredManual || usableNetwork) {
+            return OfflineVerdict(null, stop = false)
+        }
+        val since = sinceMs ?: return OfflineVerdict(nowMs, stop = false)
+        return OfflineVerdict(since, stop = nowMs - since >= OFFLINE_STOP_MS)
+    }
+
+    /** Return restart: long outage restarts at once even with a
+     * fresh-looking handshake (the flow died with the old path);
+     * short flaps keep the stale-only rule. */
+    fun shouldReturnRestart(
+        offlineDurationMs: Long,
+        handshakeAgeMs: Long?,
+    ): Boolean {
+        if (offlineDurationMs >= RETURN_RESTART_MIN_OFFLINE_MS) return true
+        return handshakeAgeMs == null ||
+            handshakeAgeMs >= SWITCH_HANDSHAKE_AGE_MS
+    }
+
+    /** Exhausted retry while internet exists: desired, disconnected,
+     * usable, exhausted, not busy, permission held, cadence elapsed
+     * (first retry immediate, then every [EXHAUSTED_RETRY_MS]). */
+    fun shouldExhaustedRetry(
+        desiredOn: Boolean,
+        backendHasPTunnel: Boolean,
+        usableNetwork: Boolean,
+        exhausted: Boolean,
+        walkBusy: Boolean,
+        hasVpnPermission: Boolean,
+        lastRetryMs: Long?,
+        nowMs: Long,
+    ): Boolean {
+        if (!desiredOn || backendHasPTunnel || !usableNetwork ||
+            !exhausted || walkBusy || !hasVpnPermission
+        ) {
+            return false
+        }
+        return lastRetryMs == null || nowMs - lastRetryMs >= EXHAUSTED_RETRY_MS
     }
 
     /** Identity of a published feed: endpoint ids in published order. */

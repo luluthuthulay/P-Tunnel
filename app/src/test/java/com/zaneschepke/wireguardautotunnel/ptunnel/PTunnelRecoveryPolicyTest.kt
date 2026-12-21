@@ -404,4 +404,132 @@ class PTunnelRecoveryPolicyTest {
             assertEquals(null, verdict.sinceMs)
         }
     }
+
+    // --- SIM identity switch / return / offline 1h / retry ---
+
+    @Test
+    fun `identity switch walk fires on SIM change only when gated in`() {
+        assertTrue(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", "Cellular:rmnet1:2",
+                wantUp = true, backendHasPTunnel = true,
+                usableNetwork = true, walkBusy = false,
+                handshakeAgeMs = 30_000L,
+            ),
+        )
+        // Negative controls: same identity, baseline, offline, busy,
+        // fresh handshake, unwanted.
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", "Cellular:rmnet0:1",
+                true, true, true, false, 30_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                null, "Cellular:rmnet1:2", true, true, true, false, 30_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", null, true, true, false, false, 30_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", "Cellular:rmnet1:2",
+                true, true, true, true, 30_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", "Cellular:rmnet1:2",
+                true, true, true, false, 1_000L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                "Cellular:rmnet0:1", "Cellular:rmnet1:2",
+                false, true, true, false, 30_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `offline timer stops only after one hour manual desired`() {
+        val first = PTunnelRecoveryPolicy.offlineSample(
+            null, 0L, desiredManual = true, usableNetwork = false,
+        )
+        assertFalse(first.stop)
+        assertFalse(
+            PTunnelRecoveryPolicy.offlineSample(
+                first.sinceMs, 3_599_000L, true, false,
+            ).stop,
+        )
+        assertTrue(
+            PTunnelRecoveryPolicy.offlineSample(
+                first.sinceMs, 3_600_000L, true, false,
+            ).stop,
+        )
+        // Negative controls: return resets, auto-only never stops.
+        val returned = PTunnelRecoveryPolicy.offlineSample(
+            first.sinceMs, 3_600_000L, true, true,
+        )
+        assertFalse(returned.stop)
+        assertEquals(null, returned.sinceMs)
+        assertFalse(
+            PTunnelRecoveryPolicy.offlineSample(
+                0L, 7_200_000L, desiredManual = false, usableNetwork = false,
+            ).stop,
+        )
+    }
+
+    @Test
+    fun `return restart immediate after long outage stale only on flap`() {
+        assertTrue(PTunnelRecoveryPolicy.shouldReturnRestart(5_000L, 0L))
+        assertTrue(PTunnelRecoveryPolicy.shouldReturnRestart(60_000L, 0L))
+        assertFalse(PTunnelRecoveryPolicy.shouldReturnRestart(2_000L, 0L))
+        assertTrue(PTunnelRecoveryPolicy.shouldReturnRestart(2_000L, null))
+        assertTrue(PTunnelRecoveryPolicy.shouldReturnRestart(2_000L, 30_000L))
+    }
+
+    @Test
+    fun `exhausted retry cadence gated`() {
+        assertTrue(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, false, true, true, false, true, null, 0L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, false, true, true, false, true, 0L, 30_000L,
+            ),
+        )
+        assertTrue(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, false, true, true, false, true, 0L, 60_000L,
+            ),
+        )
+        // Negative controls: manual off, connected, offline, busy.
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                false, false, true, true, false, true, null, 0L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, true, true, true, false, true, null, 0L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, false, false, true, false, true, null, 0L,
+            ),
+        )
+        assertFalse(
+            PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                true, false, true, true, true, true, null, 0L,
+            ),
+        )
+    }
 }

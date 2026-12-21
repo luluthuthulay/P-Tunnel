@@ -73,6 +73,9 @@ class PTunnelRecoveryCoordinator(
     private var wasUsable = false
     private var lastFeedIdentity: String? = null
     private var noHandshakeSinceMs: Long? = null
+    private var lastNetworkIdentity: String? = null
+    private var offlineSinceMs: Long? = null
+    private var lastExhaustedRetryMs: Long? = null
 
     fun bind(scope: CoroutineScope) {
         if (bound) return
@@ -130,6 +133,9 @@ class PTunnelRecoveryCoordinator(
         PTunnelWalkGuard.setDesiredOn(false)
         recoveryJob?.cancel()
         stallState = PTunnelRecoveryPolicy.StallState()
+        offlineSinceMs = null
+        lastExhaustedRetryMs = null
+        noHandshakeSinceMs = null
         Timber.i("P-Tunnel recovery: desired cleared ($reason)")
         scope.launch { ptunnelStore.saveDesiredOn(false) }
     }
@@ -144,6 +150,8 @@ class PTunnelRecoveryCoordinator(
             status.activeTunnels.keys.any { it != PTunnelConnect.PTUNNEL_TUNNEL_ID }
         val usable = PTunnelUnderlyingNetwork.hasUsableUnderlyingNetwork(context)
         val networkType = PTunnelUnderlyingNetwork.currentNetworkType(context)
+        val networkIdentity =
+            PTunnelUnderlyingNetwork.currentNetworkIdentity(context)
         val desiredOn = PTunnelWalkGuard.desiredOn
         val walkBusy = PTunnelWalkGuard.isBusy || recoveryJob?.isActive == true
 
@@ -222,7 +230,7 @@ class PTunnelRecoveryCoordinator(
                     lastFeedIdentity = feedIdentity
                     triggerWalk(scope, excludeEndpointId = null,
                         startAtFeedHead = true, reason = "feed change")
-                    updateNetworkMemory(networkType, usable)
+                    updateNetworkMemory(networkType, usable, networkIdentity)
                     return
                 }
                 PTunnelRecoveryPolicy.FeedChangeAction.CLEAR_EXHAUSTED_ONLY -> {
@@ -267,6 +275,33 @@ class PTunnelRecoveryCoordinator(
         }
         val wantUp = effectiveDesired || (autoEnabled && backendHasPTunnel)
 
+        // Manual-mode offline rule (user 2026-12-21): wait 1 hour
+        // with no internet, only then stop. Auto-only tunnels are
+        // excluded (auto owns its stop); manual OFF/takeover/revoke
+        // clear desired and with it this timer. Return before 1h
+        // resets the timer and the return path reconnects at once.
+        val offlineDurationMs = offlineSinceMs?.let { nowMs - it } ?: 0L
+        val offline = PTunnelRecoveryPolicy.offlineSample(
+            sinceMs = offlineSinceMs,
+            nowMs = nowMs,
+            desiredManual = effectiveDesired && !autoEnabled,
+            usableNetwork = usable,
+        )
+        offlineSinceMs = offline.sinceMs
+        if (offline.stop) {
+            Timber.i(
+                "P-Tunnel recovery: offline 1h, stopping manual tunnel",
+            )
+            clearDesired(scope, "offline 1h")
+            scope.launch {
+                tunnelCoordinator.stopTunnel(
+                    PTunnelConnect.PTUNNEL_TUNNEL_ID,
+                )
+            }
+            updateNetworkMemory(networkType, usable, networkIdentity)
+            return
+        }
+
         // Pro guard-timeout escape: guard expired and still no
         // handshake after the restart baseline means the restarted
         // endpoint is dead on this path — failover excluding it,
@@ -280,7 +315,7 @@ class PTunnelRecoveryCoordinator(
                     "endpoint=$deadId, failover",
             )
             noHandshakeSinceMs = null
-            updateNetworkMemory(networkType, usable)
+            updateNetworkMemory(networkType, usable, networkIdentity)
             triggerWalk(scope, excludeEndpointId = deadId,
                 startAtFeedHead = false, reason = "guard timeout")
             return
@@ -307,7 +342,7 @@ class PTunnelRecoveryCoordinator(
                     "endpoint=$deadId, failover",
             )
             noHandshakeSinceMs = null
-            updateNetworkMemory(networkType, usable)
+            updateNetworkMemory(networkType, usable, networkIdentity)
             triggerWalk(scope, excludeEndpointId = deadId,
                 startAtFeedHead = false, reason = "handshake never")
             return
@@ -329,20 +364,44 @@ class PTunnelRecoveryCoordinator(
                 "P-Tunnel recovery: network switch " +
                     "$lastNetworkType->$networkType, switch walk",
             )
-            updateNetworkMemory(networkType, usable)
+            updateNetworkMemory(networkType, usable, networkIdentity)
             triggerWalk(scope, excludeEndpointId = null,
                 startAtFeedHead = false, reason = "network switch")
             return
         }
 
-        // Return-from-loss with a live but stale tunnel (call cut):
-        // restart-walk the same endpoint first, guard held.
+        // Identity switch walk (SIM1<->SIM2): type stays Cellular,
+        // identity changes. Same gates as the type switch.
+        if (PTunnelRecoveryPolicy.shouldIdentitySwitchWalk(
+                prevIdentity = lastNetworkIdentity,
+                newIdentity = networkIdentity,
+                wantUp = wantUp,
+                backendHasPTunnel = backendHasPTunnel,
+                usableNetwork = usable,
+                walkBusy = walkBusy,
+                handshakeAgeMs = handshakeAgeMs,
+            )
+        ) {
+            Timber.i(
+                "P-Tunnel recovery: network identity switch " +
+                    "$lastNetworkIdentity->$networkIdentity, switch walk",
+            )
+            updateNetworkMemory(networkType, usable, networkIdentity)
+            triggerWalk(scope, excludeEndpointId = null,
+                startAtFeedHead = false, reason = "identity switch")
+            return
+        }
+
+        // Return-from-loss (call cut / internet back): offline >=5s
+        // restarts immediately regardless of handshake freshness;
+        // short flaps keep the stale-only rule.
         if (networkReturned && wantUp && backendHasPTunnel && !walkBusy &&
-            (handshakeAgeMs == null ||
-                handshakeAgeMs >= PTunnelRecoveryPolicy.SWITCH_HANDSHAKE_AGE_MS)
+            PTunnelRecoveryPolicy.shouldReturnRestart(
+                offlineDurationMs, handshakeAgeMs,
+            )
         ) {
             Timber.i("P-Tunnel recovery: network return, stale tunnel walk")
-            updateNetworkMemory(networkType, usable)
+            updateNetworkMemory(networkType, usable, networkIdentity)
             triggerWalk(scope, excludeEndpointId = null,
                 startAtFeedHead = false, reason = "network return")
             return
@@ -363,17 +422,40 @@ class PTunnelRecoveryCoordinator(
             PTunnelRecoveryPolicy.BackendGoneAction.TAKEOVER_CLEAR_DESIRED -> {
                 PTunnelWalkGuard.manualOverride = true
                 clearDesired(scope, "other tunnel takeover")
-                updateNetworkMemory(networkType, usable)
+                updateNetworkMemory(networkType, usable, networkIdentity)
                 return
             }
             PTunnelRecoveryPolicy.BackendGoneAction.RECOVER -> {
                 Timber.i("P-Tunnel recovery: desired tunnel gone, recovery walk")
-                updateNetworkMemory(networkType, usable)
+                updateNetworkMemory(networkType, usable, networkIdentity)
                 triggerWalk(scope, excludeEndpointId = null,
                     startAtFeedHead = false, reason = "tunnel gone")
                 return
             }
             PTunnelRecoveryPolicy.BackendGoneAction.NONE -> Unit
+        }
+
+        // Manual-mode exhausted retry: internet exists and the user
+        // wants the tunnel up, so retry every 60s until connected,
+        // manual OFF, or internet lost (1h timer then governs).
+        if (PTunnelRecoveryPolicy.shouldExhaustedRetry(
+                desiredOn = effectiveDesired,
+                backendHasPTunnel = backendHasPTunnel,
+                usableNetwork = usable,
+                exhausted = PTunnelWalkGuard.exhausted,
+                walkBusy = walkBusy,
+                hasVpnPermission = serviceManager.hasVpnPermission(),
+                lastRetryMs = lastExhaustedRetryMs,
+                nowMs = nowMs,
+            )
+        ) {
+            Timber.i("P-Tunnel recovery: exhausted retry walk")
+            PTunnelWalkGuard.exhausted = false
+            lastExhaustedRetryMs = nowMs
+            updateNetworkMemory(networkType, usable, networkIdentity)
+            triggerWalk(scope, excludeEndpointId = null,
+                startAtFeedHead = false, reason = "exhausted retry")
+            return
         }
 
         // Stall detector on the live tunnel.
@@ -398,7 +480,7 @@ class PTunnelRecoveryCoordinator(
                         "endpoint=$deadId handshakeAgeMs=$handshakeAgeMs, failover",
                 )
                 stallState = PTunnelRecoveryPolicy.StallState()
-                updateNetworkMemory(networkType, usable)
+                updateNetworkMemory(networkType, usable, networkIdentity)
                 triggerWalk(scope, excludeEndpointId = deadId,
                     startAtFeedHead = false, reason = "dead tunnel")
                 prevRxBytes = rxBytes
@@ -411,12 +493,19 @@ class PTunnelRecoveryCoordinator(
 
         prevRxBytes = if (backendHasPTunnel) rxBytes else null
         prevTxBytes = if (backendHasPTunnel) txBytes else null
-        updateNetworkMemory(networkType, usable)
+        updateNetworkMemory(networkType, usable, networkIdentity)
     }
 
-    private fun updateNetworkMemory(networkType: String, usable: Boolean) {
+    private fun updateNetworkMemory(
+        networkType: String,
+        usable: Boolean,
+        networkIdentity: String?,
+    ) {
         lastNetworkType = networkType
         wasUsable = usable
+        // Keep the last non-null identity across offline ticks so a
+        // SIM change during the outage is still seen on return.
+        if (networkIdentity != null) lastNetworkIdentity = networkIdentity
     }
 
     private fun triggerWalk(
@@ -440,6 +529,9 @@ class PTunnelRecoveryCoordinator(
                 startAtFeedHead = startAtFeedHead,
                 reason = reason,
             )
+            if (PTunnelWalkGuard.exhausted) {
+                lastExhaustedRetryMs = System.currentTimeMillis()
+            }
             Timber.i(
                 "P-Tunnel recovery: walk end ($reason) attempted=$attempted " +
                     "exhausted=${PTunnelWalkGuard.exhausted}",

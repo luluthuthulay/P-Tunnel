@@ -81,6 +81,51 @@ object PTunnelUnderlyingNetwork {
     }
 
     /**
+     * Identity of the chosen validated non-VPN network (same
+     * Wifi > Ethernet > Cellular priority as [currentNetworkType]),
+     * or null when none is usable. SIM1<->SIM2 both report type
+     * "Cellular", so type alone can never see a SIM switch; the
+     * subscription ids (API 31+) and interface name differ per SIM.
+     * No location permission is read (no SSID). Stable while the
+     * same network stays up; a WiFi AP change on the same interface
+     * keeps the identity (stall detector is the backstop there).
+     */
+    fun currentNetworkIdentity(context: Context): String? {
+        val cm =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+                ?: return null
+        var best: Pair<Int, String>? = null
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ) {
+                continue
+            }
+            val (priority, type) = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                    0 to "Wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    1 to "Ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                    2 to "Cellular"
+                else -> 3 to "Other"
+            }
+            if (best != null && best.first <= priority) continue
+            val iface = cm.getLinkProperties(network)?.interfaceName ?: "?"
+            val subs = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                caps.subscriptionIds.sorted().joinToString(".")
+            } else {
+                ""
+            }
+            best = priority to "$type:$iface:$subs"
+        }
+        return best?.second
+    }
+
+    /**
      * Phoenix-style lost watcher: listens ONLY to non-VPN networks
      * (INTERNET + NOT_VPN request), so onLost fires when the real
      * underlying network goes away even while the VPN is up and the
